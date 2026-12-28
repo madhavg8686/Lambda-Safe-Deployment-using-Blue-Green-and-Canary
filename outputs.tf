@@ -12,14 +12,9 @@ output "lambda_function_arn" {
   value       = aws_lambda_function.deployment_demo.arn
 }
 
-output "lambda_function_version_1" {
-  description = "Version number of Lambda function V1 (Blue)"
-  value       = aws_lambda_function.deployment_demo_v1.version
-}
-
-output "lambda_function_version_2" {
-  description = "Version number of Lambda function V2 (Green)"
-  value       = aws_lambda_function.deployment_demo_v2.version
+output "lambda_latest_version" {
+  description = "Newest published version of the function"
+  value       = aws_lambda_function.deployment_demo.version
 }
 
 output "lambda_production_alias_arn" {
@@ -104,19 +99,9 @@ output "api_gateway_5xx_alarm_name" {
 # Deployment Configuration Outputs
 # =====================================================
 
-output "canary_deployment_enabled" {
-  description = "Whether canary deployment is enabled"
-  value       = var.enable_canary_deployment
-}
-
 output "canary_traffic_percentage" {
   description = "Percentage of traffic routed to canary version"
   value       = var.canary_traffic_percentage
-}
-
-output "blue_green_deployment_enabled" {
-  description = "Whether blue-green deployment is enabled"
-  value       = var.enable_blue_green_deployment
 }
 
 output "current_deployment_version" {
@@ -131,8 +116,8 @@ output "current_deployment_version" {
 output "test_commands" {
   description = "Commands to test the deployment patterns"
   value = {
-    test_api_endpoint  = "curl -s ${aws_api_gateway_rest_api.deployment_api.id}.execute-api.${data.aws_region.current.name}.amazonaws.com/${var.api_stage_name}/demo | jq ."
-    test_lambda_direct = "aws lambda invoke --function-name ${aws_lambda_function.deployment_demo.function_name}:production --payload '{}' response.json && cat response.json | jq ."
+    test_api_endpoint  = "curl -s https://${aws_api_gateway_rest_api.deployment_api.id}.execute-api.${data.aws_region.current.name}.amazonaws.com/${var.api_stage_name}/demo | jq ."
+    test_lambda_direct = "aws lambda invoke --function-name ${aws_lambda_function.deployment_demo.function_name}:production --cli-binary-format raw-in-base64-out --payload '{}' response.json && cat response.json | jq ."
     get_alias_config   = "aws lambda get-alias --function-name ${aws_lambda_function.deployment_demo.function_name} --name production"
     list_versions      = "aws lambda list-versions-by-function --function-name ${aws_lambda_function.deployment_demo.function_name}"
   }
@@ -166,13 +151,9 @@ output "resource_names" {
 # Rollback Information Outputs
 # =====================================================
 
-output "rollback_commands" {
-  description = "Commands to rollback deployments"
-  value = {
-    rollback_to_v1 = "aws lambda update-alias --function-name ${aws_lambda_function.deployment_demo.function_name} --name production --function-version ${aws_lambda_function.deployment_demo_v1.version} --routing-config '{}'"
-    rollback_to_v2 = "aws lambda update-alias --function-name ${aws_lambda_function.deployment_demo.function_name} --name production --function-version ${aws_lambda_function.deployment_demo_v2.version} --routing-config '{}'"
-    enable_canary  = "aws lambda update-alias --function-name ${aws_lambda_function.deployment_demo.function_name} --name production --function-version ${aws_lambda_function.deployment_demo_v2.version} --routing-config '{\"AdditionalVersionWeights\":{\"${aws_lambda_function.deployment_demo_v1.version}\":0.9}}'"
-  }
+output "rollback_command" {
+  description = "Fast rollback during an incident. Replace VERSION with the last good version."
+  value       = "aws lambda update-alias --function-name ${aws_lambda_function.deployment_demo.function_name} --name production --function-version VERSION --routing-config AdditionalVersionWeights={}"
 }
 
 # =====================================================

@@ -20,6 +20,9 @@ locals {
 
   lambda_execution_role_arn = var.use_existing_lambda_execution_role ? var.existing_lambda_execution_role_arn : aws_iam_role.lambda_execution_role[0].arn
 
+  # True when traffic is pinned to an already published version
+  pinned = var.stable_version != ""
+
   # Common tags
   common_tags = merge({
     Name        = "${var.resource_prefix}-${var.function_name}"
@@ -69,84 +72,14 @@ resource "aws_iam_user_policy_attachment" "user_apigateway_tagging" {
 }
 
 # =====================================================
-# Lambda Function Code for Version 1 (Blue)
+# Lambda Function Code
 # =====================================================
 
-# Create Lambda function code for Version 1
-resource "local_file" "lambda_function_v1" {
-  filename = "${path.module}/lambda_function_v1.py"
-  content  = <<EOF
-import json
-import os
-
-def lambda_handler(event, context):
-    version = "1.0.0"
-    message = "Hello from Lambda Version 1 - Blue Environment"
-    
-    return {
-        'statusCode': 200,
-        'headers': {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-        },
-        'body': json.dumps({
-            'version': version,
-            'message': message,
-            'timestamp': context.aws_request_id,
-            'environment': 'blue'
-        })
-    }
-EOF
-}
-
-# Archive Lambda function code for Version 1
-data "archive_file" "lambda_function_v1" {
+# Package the release selected by var.release (src/v1 or src/v2)
+data "archive_file" "lambda" {
   type        = "zip"
-  source_file = local_file.lambda_function_v1.filename
-  output_path = "${path.module}/function-v1.zip"
-
-  depends_on = [local_file.lambda_function_v1]
-}
-
-# =====================================================
-# Lambda Function Code for Version 2 (Green)
-# =====================================================
-
-# Create Lambda function code for Version 2
-resource "local_file" "lambda_function_v2" {
-  filename = "${path.module}/lambda_function_v2.py"
-  content  = <<EOF
-import json
-import os
-
-def lambda_handler(event, context):
-    version = "2.0.0"
-    message = "Hello from Lambda Version 2 - Green Environment with NEW FEATURES!"
-    
-    return {
-        'statusCode': 200,
-        'headers': {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*'
-        },
-        'body': json.dumps({
-            'version': version,
-            'message': message,
-            'timestamp': context.aws_request_id,
-            'environment': 'green',
-            'features': ['enhanced_logging', 'improved_performance']
-        })
-    }
-EOF
-}
-
-# Archive Lambda function code for Version 2
-data "archive_file" "lambda_function_v2" {
-  type        = "zip"
-  source_file = local_file.lambda_function_v2.filename
-  output_path = "${path.module}/function-v2.zip"
-
-  depends_on = [local_file.lambda_function_v2]
+  source_file = "${path.module}/src/${var.release}/app.py"
+  output_path = "${path.module}/build/${var.release}.zip"
 }
 
 # =====================================================
@@ -162,70 +95,26 @@ resource "aws_cloudwatch_log_group" "lambda_logs" {
 }
 
 # =====================================================
-# Lambda Function with Initial Version
+# Lambda Function
 # =====================================================
 
-# Lambda function with initial code (Version 1)
+# One function. publish = true creates a new immutable version on each code change.
 resource "aws_lambda_function" "deployment_demo" {
-  filename      = data.archive_file.lambda_function_v1.output_path
-  function_name = local.function_name
-  role          = local.lambda_execution_role_arn
-  handler       = "lambda_function_v1.lambda_handler"
-  runtime       = var.lambda_runtime
-  timeout       = var.lambda_timeout
-  memory_size   = var.lambda_memory_size
-
-  source_code_hash = data.archive_file.lambda_function_v1.output_base64sha256
-
-  description = "Demo function for Lambda deployment patterns"
+  function_name    = local.function_name
+  description      = "Demo function for Lambda deployment patterns"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  role             = local.lambda_execution_role_arn
+  handler          = "app.lambda_handler"
+  runtime          = var.lambda_runtime
+  timeout          = var.lambda_timeout
+  memory_size      = var.lambda_memory_size
+  publish          = true
 
   depends_on = [
-    aws_cloudwatch_log_group.lambda_logs
+    aws_cloudwatch_log_group.lambda_logs,
+    aws_iam_role_policy_attachment.lambda_basic_execution
   ]
-
-  tags = local.common_tags
-}
-
-# =====================================================
-# Lambda Function Versions
-# =====================================================
-
-# Publish Version 1 (Blue)
-resource "aws_lambda_function" "deployment_demo_v1" {
-  filename      = data.archive_file.lambda_function_v1.output_path
-  function_name = local.function_name
-  role          = local.lambda_execution_role_arn
-  handler       = "lambda_function_v1.lambda_handler"
-  runtime       = var.lambda_runtime
-  timeout       = var.lambda_timeout
-  memory_size   = var.lambda_memory_size
-
-  source_code_hash = data.archive_file.lambda_function_v1.output_base64sha256
-
-  description = "Version 1 - Blue Environment"
-  publish     = true
-
-  depends_on = [aws_lambda_function.deployment_demo]
-
-  tags = local.common_tags
-}
-
-# Update function with Version 2 code and publish
-resource "aws_lambda_function" "deployment_demo_v2" {
-  filename      = data.archive_file.lambda_function_v2.output_path
-  function_name = local.function_name
-  role          = local.lambda_execution_role_arn
-  handler       = "lambda_function_v2.lambda_handler"
-  runtime       = var.lambda_runtime
-  timeout       = var.lambda_timeout
-  memory_size   = var.lambda_memory_size
-
-  source_code_hash = data.archive_file.lambda_function_v2.output_base64sha256
-
-  description = "Version 2 - Green Environment with new features"
-  publish     = true
-
-  depends_on = [aws_lambda_function.deployment_demo_v1]
 
   tags = local.common_tags
 }
@@ -234,27 +123,30 @@ resource "aws_lambda_function" "deployment_demo_v2" {
 # Lambda Alias for Production Traffic Routing
 # =====================================================
 
-# Production alias for traffic routing
+# stable_version empty: all traffic goes to the newest version.
+# stable_version set:   traffic stays there, and canary_traffic_percentage
+#                       of it goes to the newest version.
 resource "aws_lambda_alias" "production" {
   name             = "production"
   description      = "Production alias for blue-green and canary deployments"
   function_name    = aws_lambda_function.deployment_demo.function_name
-  function_version = var.enable_blue_green_deployment ? aws_lambda_function.deployment_demo_v2.version : aws_lambda_function.deployment_demo_v1.version
+  function_version = local.pinned ? var.stable_version : aws_lambda_function.deployment_demo.version
 
-  # Configure canary deployment with weighted routing
   dynamic "routing_config" {
-    for_each = var.enable_canary_deployment ? [1] : []
+    for_each = local.pinned && var.canary_traffic_percentage > 0 ? [1] : []
     content {
       additional_version_weights = {
-        (aws_lambda_function.deployment_demo_v1.version) = (100 - var.canary_traffic_percentage) / 100
+        (aws_lambda_function.deployment_demo.version) = var.canary_traffic_percentage / 100
       }
     }
   }
 
-  depends_on = [
-    aws_lambda_function.deployment_demo_v1,
-    aws_lambda_function.deployment_demo_v2
-  ]
+  lifecycle {
+    precondition {
+      condition     = var.canary_traffic_percentage == 0 || (local.pinned && var.stable_version != aws_lambda_function.deployment_demo.version)
+      error_message = "A canary needs stable_version set to an older published version."
+    }
+  }
 }
 
 # =====================================================
@@ -296,7 +188,7 @@ resource "aws_api_gateway_integration" "lambda_integration" {
 
   integration_http_method = "POST"
   type                    = "AWS_PROXY"
-  uri                     = "arn:aws:apigateway:${data.aws_region.current.name}:lambda:path/2015-03-31/functions/${aws_lambda_function.deployment_demo.arn}:production/invocations"
+  uri                     = "arn:aws:apigateway:${data.aws_region.current.name}:lambda:path/2015-03-31/functions/${aws_lambda_alias.production.arn}/invocations"
 }
 
 # API Gateway method response
@@ -319,13 +211,28 @@ resource "aws_api_gateway_deployment" "deployment" {
   ]
 
   rest_api_id = aws_api_gateway_rest_api.deployment_api.id
-  stage_name  = var.api_stage_name
-
   description = "Production deployment with Lambda deployment patterns"
+
+  triggers = {
+    redeployment = sha1(jsonencode([
+      aws_api_gateway_resource.demo_resource.id,
+      aws_api_gateway_method.demo_get.id,
+      aws_api_gateway_integration.lambda_integration.id,
+      aws_api_gateway_integration.lambda_integration.uri,
+    ]))
+  }
 
   lifecycle {
     create_before_destroy = true
   }
+}
+
+resource "aws_api_gateway_stage" "stage" {
+  rest_api_id   = aws_api_gateway_rest_api.deployment_api.id
+  deployment_id = aws_api_gateway_deployment.deployment.id
+  stage_name    = var.api_stage_name
+
+  tags = local.common_tags
 }
 
 # Lambda permission for API Gateway to invoke function
@@ -334,7 +241,7 @@ resource "aws_lambda_permission" "api_gateway_invoke" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.deployment_demo.function_name
   principal     = "apigateway.amazonaws.com"
-  qualifier     = "production"
+  qualifier     = aws_lambda_alias.production.name
 
   source_arn = "${aws_api_gateway_rest_api.deployment_api.execution_arn}/*/*"
 }
