@@ -26,7 +26,7 @@ variable "function_name" {
 variable "lambda_runtime" {
   description = "Lambda runtime for the function"
   type        = string
-  default     = "python3.9"
+  default     = "python3.12"
 
   validation {
     condition     = contains(["python3.9", "python3.10", "python3.11", "python3.12"], var.lambda_runtime)
@@ -76,27 +76,37 @@ variable "api_description" {
 }
 
 # Deployment Configuration
+variable "release" {
+  description = "Release to deploy: the folder under src/ to package"
+  type        = string
+  default     = "v1"
+
+  validation {
+    condition     = contains(["v1", "v2"], var.release)
+    error_message = "Release must be v1 or v2."
+  }
+}
+
+variable "stable_version" {
+  description = "Published Lambda version that keeps production traffic. Empty sends all traffic to the newest version."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[0-9]*$", var.stable_version))
+    error_message = "stable_version must be a version number such as \"1\", or empty."
+  }
+}
+
 variable "canary_traffic_percentage" {
-  description = "Percentage of traffic to route to canary version (0-100)"
+  description = "Percentage of traffic sent to the newest version while stable_version is set (0-100)"
   type        = number
-  default     = 10
+  default     = 0
 
   validation {
     condition     = var.canary_traffic_percentage >= 0 && var.canary_traffic_percentage <= 100
     error_message = "Canary traffic percentage must be between 0 and 100."
   }
-}
-
-variable "enable_canary_deployment" {
-  description = "Enable canary deployment with weighted traffic routing"
-  type        = bool
-  default     = true
-}
-
-variable "enable_blue_green_deployment" {
-  description = "Enable blue-green deployment pattern"
-  type        = bool
-  default     = true
 }
 
 # CloudWatch Configuration
@@ -148,7 +158,7 @@ variable "existing_lambda_execution_role_arn" {
   default     = ""
 
   validation {
-    condition     = var.use_existing_lambda_execution_role ? trim(var.existing_lambda_execution_role_arn) != "" : true
+    condition     = var.use_existing_lambda_execution_role ? trimspace(var.existing_lambda_execution_role_arn) != "" : true
     error_message = "existing_lambda_execution_role_arn must be set when use_existing_lambda_execution_role is true."
   }
 }
@@ -165,7 +175,7 @@ variable "existing_apigateway_tagging_policy_arn" {
   default     = ""
 
   validation {
-    condition     = var.attach_apigateway_tagging_policy ? trim(var.existing_apigateway_tagging_policy_arn) != "" : true
+    condition     = var.attach_apigateway_tagging_policy ? trimspace(var.existing_apigateway_tagging_policy_arn) != "" : true
     error_message = "existing_apigateway_tagging_policy_arn must be set when attach_apigateway_tagging_policy is true."
   }
 }
